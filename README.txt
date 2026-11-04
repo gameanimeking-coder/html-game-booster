@@ -16,7 +16,8 @@ How to use
   2. Two files appear next to the game:
        "<game> - Turbo.bat"     double-click this to play
        "<game> - Boosted.html"  the boosted copy it opens
-  The original file is never changed. Saves carry over in Chrome/Edge.
+  The original file is never changed. Saves carried over in testing, but this isn't
+  guaranteed, so use it at your own risk and back them up first.
   After a game update, just boost the new version again.
 
 Copy and paste version (no Python needed)
