@@ -3,6 +3,11 @@ HTML Game Booster
 
 Makes HTML games (Twine: SugarCube and Harlowe) load much faster, without moving them.
 
+This is a basic tool I built for myself and decided to share. If you're a casual player,
+use the full version described under "How to use", because it's the easy option. The copy
+and paste code is for developers and coders who want to adapt it to their own games, at
+their own risk.
+
 WARNING: USE AT YOUR OWN RISK
 This tool changes copies of game files, reads large amounts of data into RAM and runs
 scripts on your PC. Using it is your own choice, and you are responsible for what happens.
@@ -21,9 +26,10 @@ How to use
   After a game update, just boost the new version again.
 
 Copy and paste version (no Python needed)
+  For developers and coders who want to add it to a game's HTML by hand, at their own
+  risk. Casual players should use the full version above.
   Open "Copy Paste Code.txt". It has step-by-step instructions at the top, and you copy
-  the whole file into the game's .html using Notepad++ or any plain text editor. Game
-  developers can use it the same way to build this into their game.
+  the whole file into the game's .html using Notepad++ or any plain text editor.
   - You get the load radius, image cache and in-game panel.
   - You don't get the Turbo Engine, so the whole game isn't loaded into RAM and nothing
     is cleared on close. The browser handles memory as usual.
