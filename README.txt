@@ -3,6 +3,13 @@ HTML Game Booster
 
 Makes HTML games (Twine: SugarCube and Harlowe) load much faster, without moving them.
 
+WARNING: USE AT YOUR OWN RISK
+This tool changes copies of game files, reads large amounts of data into RAM and runs
+scripts on your PC. Using it is your own choice, and you are responsible for what happens.
+It comes with no guarantee of any kind. The authors are not responsible for anything that
+goes wrong, including broken games, lost saves, lost data or any other damage. Keep backups
+of your games and saves. See LICENSE for the full terms.
+
 How to use
   1. Drag a game's .html file (or the whole game folder) onto "Boost Game.bat".
      Or double-click "Boost Game.bat" and pick the file(s).
@@ -11,6 +18,17 @@ How to use
        "<game> - Boosted.html"  the boosted copy it opens
   The original file is never changed. Saves carry over in Chrome/Edge.
   After a game update, just boost the new version again.
+
+Copy and paste version (no Python needed)
+  Open "Copy Paste Code.txt". It has step-by-step instructions at the top, and you copy
+  the whole file into the game's .html using Notepad++ or any plain text editor. Game
+  developers can use it the same way to build this into their game.
+  - You get the load radius, image cache and in-game panel.
+  - You don't get the Turbo Engine, so the whole game isn't loaded into RAM and nothing
+    is cleared on close. The browser handles memory as usual.
+  - It doesn't know which files the game really has, so "Missing/failed" in the panel
+    can be high. That's harmless. Each missing file is only tried once.
+  - After changing booster.js, run make_paste_file.py to rebuild it.
 
 Turbo Engine (turbo_engine.py)
   A game on a hard drive is slow because every file costs a disk seek. The engine
