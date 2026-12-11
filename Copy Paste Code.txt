@@ -532,6 +532,86 @@ SOFTWARE.
 
 	/* ---------- instant video swap ---------- */
 
+	// Games often start clips from script: an IntersectionObserver that calls play() when
+	// the clip scrolls into view, listeners added to the element, or a saved reference
+	// they call play() on later. A swap must carry all of that over to the new element,
+	// or the clip never starts. So remember who watches and listens to each video.
+	var watchers = new WeakMap();   // video -> Set of observers watching it
+	var watched = new WeakMap();    // observer -> Set of videos it watches
+	var listeners = new WeakMap();  // video -> list of [type, fn, options]
+	function isVideo(el) { return el && el.nodeType === 1 && el.tagName === 'VIDEO'; }
+	function hookObserver(Ctor) {
+		if (!Ctor || !Ctor.prototype) return;
+		var P = Ctor.prototype, observe = P.observe, unobserve = P.unobserve, disconnect = P.disconnect;
+		P.observe = function (el) {
+			if (isVideo(el)) {
+				if (!watchers.has(el)) watchers.set(el, new Set());
+				watchers.get(el).add(this);
+				if (!watched.has(this)) watched.set(this, new Set());
+				watched.get(this).add(el);
+			}
+			return observe.apply(this, arguments);
+		};
+		P.unobserve = function (el) {
+			if (watchers.has(el)) watchers.get(el).delete(this);
+			if (watched.has(this)) watched.get(this).delete(el);
+			return unobserve.apply(this, arguments);
+		};
+		P.disconnect = function () {
+			var set = watched.get(this);
+			if (set) { set.forEach(function (el) { var w = watchers.get(el); if (w) w.delete(this); }, this); set.clear(); }
+			return disconnect.apply(this, arguments);
+		};
+	}
+	hookObserver(window.IntersectionObserver);
+	hookObserver(window.ResizeObserver);
+	(function () {
+		var P = window.HTMLMediaElement && HTMLMediaElement.prototype;
+		if (!P) return;
+		var add = P.addEventListener, remove = P.removeEventListener;
+		P.addEventListener = function (type, fn, options) {
+			if (isVideo(this) && fn) {
+				if (!listeners.has(this)) listeners.set(this, []);
+				listeners.get(this).push([type, fn, options]);
+			}
+			return add.apply(this, arguments);
+		};
+		P.removeEventListener = function (type, fn, options) {
+			var list = listeners.get(this);
+			if (list) {
+				var capture = !!(options && typeof options === 'object' ? options.capture : options);
+				for (var i = list.length - 1; i >= 0; i--) {
+					var o = list[i][2], c = !!(o && typeof o === 'object' ? o.capture : o);
+					if (list[i][0] === type && list[i][1] === fn && c === capture) { list.splice(i, 1); break; }
+				}
+			}
+			return remove.apply(this, arguments);
+		};
+	})();
+
+	// Move everything the page attached to the old video over to its replacement.
+	function carryOver(v, el) {
+		var w = watchers.get(v);
+		if (w) w.forEach(function (obs) { try { obs.unobserve(v); obs.observe(el); } catch (e) {} });
+		var list = listeners.get(v);
+		if (list) list.forEach(function (l) { el.addEventListener(l[0], l[1], l[2]); });
+		['onplay', 'onplaying', 'onpause', 'onended', 'ontimeupdate', 'onloadeddata', 'onloadedmetadata',
+			'oncanplay', 'oncanplaythrough', 'onclick', 'ondblclick', 'onerror', 'onvolumechange'].forEach(function (k) {
+			if (typeof v[k] === 'function' && el[k] == null) el[k] = v[k];
+		});
+		['loop', 'defaultMuted', 'playbackRate', 'defaultPlaybackRate'].forEach(function (k) {
+			try { if (v[k] !== el[k]) el[k] = v[k]; } catch (e) {}
+		});
+		// A game that kept a reference to the old element keeps working through it.
+		['play', 'pause', 'load'].forEach(function (k) {
+			try { v[k] = function () { return el[k].apply(el, arguments); }; } catch (e) {}
+		});
+		try {
+			Object.defineProperty(v, 'paused', { configurable: true, get: function () { return el.paused; } });
+			Object.defineProperty(v, 'currentSrc', { configurable: true, get: function () { return el.currentSrc; } });
+		} catch (e) {}
+	}
+
 	function trySwap(v) {
 		if (!settings.enabled || !settings.swap || v.__boosted || v.querySelector('source')) return;
 		var url = toAbs(v.getAttribute('src'));
@@ -546,9 +626,11 @@ SOFTWARE.
 		el.volume = v.volume;
 		el.__boosted = true;
 		videos.delete(url);
+		var wasPlaying = !v.paused;
 		v.replaceWith(el);
 		releaseMedia(v);
-		if (el.autoplay) { var p = el.play(); if (p && p.catch) p.catch(noop); }
+		carryOver(v, el);
+		if (el.autoplay || wasPlaying) { var p = el.play(); if (p && p.catch) p.catch(noop); }
 		stats.swaps++;
 	}
 
