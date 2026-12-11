@@ -24,6 +24,17 @@ BLOCK_RE = re.compile(re.escape(BEGIN) + r"[\s\S]*?" + re.escape(END))
 def pick_files():
     import tkinter
     from tkinter import filedialog
+    # Without this, Windows draws the dialog at 96 DPI and stretches it,
+    # which makes it blurry on scaled (125%+) displays.
+    if sys.platform == "win32":
+        import ctypes
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)  # per-monitor
+        except (AttributeError, OSError):
+            try:
+                ctypes.windll.user32.SetProcessDPIAware()
+            except (AttributeError, OSError):
+                pass
     root = tkinter.Tk()
     root.withdraw()
     names = filedialog.askopenfilenames(title="Pick the HTML game(s) to boost",
