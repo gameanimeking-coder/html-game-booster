@@ -132,7 +132,11 @@ SOFTWARE.
 		var link;
 		try { link = new WebSocket('ws://127.0.0.1:' + gameData.port); } catch (e) { return; }
 		window.__gbEngineLink = link;
-		link.onopen = function () { tries = 0; link.send(String(settings.ramGB)); };
+		link.onopen = function () {
+			tries = 0;
+			if (gameData.id) link.send('id:' + gameData.id); // the engine counts only its own game's pages
+			link.send(String(settings.ramGB));
+		};
 		link.onclose = function () { if (tries > 0) setTimeout(function () { connect(tries - 1); }, 1000); };
 	})(5);
 	var gameFiles = null, gameDir = '';
@@ -534,28 +538,33 @@ SOFTWARE.
 
 	// Games often start clips from script: an IntersectionObserver that calls play() when
 	// the clip scrolls into view, listeners added to the element, or a saved reference
-	// they call play() on later. A swap must carry all of that over to the new element,
-	// or the clip never starts. So remember who watches and listens to each video.
+	// they use later. A swap must carry all of that over to the new element, or the clip
+	// never starts. So remember who watches and listens to each video, and after a swap
+	// send everything done to the old element on to the new one (old.__gbTo).
 	var watchers = new WeakMap();   // video -> Set of observers watching it
 	var watched = new WeakMap();    // observer -> Set of videos it watches
 	var listeners = new WeakMap();  // video -> list of [type, fn, options]
-	function isVideo(el) { return el && el.nodeType === 1 && el.tagName === 'VIDEO'; }
+	function isVideo(el) { return !!el && el.nodeType === 1 && el.tagName === 'VIDEO'; }
+	function liveVideo(el) { return el && el.__gbTo ? el.__gbTo : el; }
+	function captureOf(options) { return !!(options && typeof options === 'object' ? options.capture : options); }
 	function hookObserver(Ctor) {
 		if (!Ctor || !Ctor.prototype) return;
 		var P = Ctor.prototype, observe = P.observe, unobserve = P.unobserve, disconnect = P.disconnect;
-		P.observe = function (el) {
+		P.observe = function (el, options) {
+			el = liveVideo(el);
 			if (isVideo(el)) {
 				if (!watchers.has(el)) watchers.set(el, new Set());
 				watchers.get(el).add(this);
 				if (!watched.has(this)) watched.set(this, new Set());
 				watched.get(this).add(el);
 			}
-			return observe.apply(this, arguments);
+			return arguments.length > 1 ? observe.call(this, el, options) : observe.call(this, el);
 		};
 		P.unobserve = function (el) {
+			el = liveVideo(el);
 			if (watchers.has(el)) watchers.get(el).delete(this);
 			if (watched.has(this)) watched.get(this).delete(el);
-			return unobserve.apply(this, arguments);
+			return unobserve.call(this, el);
 		};
 		P.disconnect = function () {
 			var set = watched.get(this);
@@ -565,54 +574,107 @@ SOFTWARE.
 	}
 	hookObserver(window.IntersectionObserver);
 	hookObserver(window.ResizeObserver);
-	(function () {
-		var P = window.HTMLMediaElement && HTMLMediaElement.prototype;
-		if (!P) return;
-		var add = P.addEventListener, remove = P.removeEventListener;
-		P.addEventListener = function (type, fn, options) {
-			if (isVideo(this) && fn) {
-				if (!listeners.has(this)) listeners.set(this, []);
-				listeners.get(this).push([type, fn, options]);
+
+	var media = window.HTMLMediaElement && HTMLMediaElement.prototype;
+	var nativeAdd = media && media.addEventListener, nativeRemove = media && media.removeEventListener;
+	var nativePlay = media && media.play;
+	if (media) {
+		media.addEventListener = function (type, fn, options) {
+			var target = liveVideo(this);
+			if (isVideo(target) && fn) {
+				if (!listeners.has(target)) listeners.set(target, []);
+				listeners.get(target).push([type, fn, options]);
 			}
-			return add.apply(this, arguments);
+			return nativeAdd.apply(target, arguments);
 		};
-		P.removeEventListener = function (type, fn, options) {
-			var list = listeners.get(this);
+		media.removeEventListener = function (type, fn, options) {
+			var target = liveVideo(this), list = listeners.get(target);
 			if (list) {
-				var capture = !!(options && typeof options === 'object' ? options.capture : options);
 				for (var i = list.length - 1; i >= 0; i--) {
-					var o = list[i][2], c = !!(o && typeof o === 'object' ? o.capture : o);
-					if (list[i][0] === type && list[i][1] === fn && c === capture) { list.splice(i, 1); break; }
+					if (list[i][0] === type && list[i][1] === fn && captureOf(list[i][2]) === captureOf(options)) { list.splice(i, 1); break; }
 				}
 			}
-			return remove.apply(this, arguments);
+			return nativeRemove.apply(target, arguments);
 		};
-	})();
+		// play() on a video that gets swapped right after is aborted when the old element
+		// is emptied. Games often show a "click to play" prompt when play() fails, so the
+		// promise they hold follows the new element instead.
+		media.play = function () {
+			var self = this;
+			if (self.__gbTo) return self.__gbTo.play();
+			var p = nativePlay.apply(self, arguments);
+			if (!isVideo(self) || !p || typeof p.then !== 'function') return p;
+			return p.then(undefined, function (err) {
+				if (self.__gbTo && err && err.name === 'AbortError') return self.__gbTo.play();
+				throw err;
+			});
+		};
+		['pause', 'load', 'fastSeek', 'canPlayType', 'addTextTrack', 'captureStream', 'requestPictureInPicture'].forEach(function (k) {
+			var native = media[k] || (window.HTMLVideoElement && HTMLVideoElement.prototype[k]);
+			if (typeof native !== 'function') return;
+			var owner = Object.prototype.hasOwnProperty.call(media, k) ? media : HTMLVideoElement.prototype;
+			owner[k] = function () { return native.apply(liveVideo(this), arguments); };
+		});
+	}
+
+	// Properties a game may read or set on a video it kept a reference to.
+	var FORWARD = ['src', 'currentSrc', 'srcObject', 'currentTime', 'duration', 'paused', 'ended', 'seeking',
+		'readyState', 'networkState', 'buffered', 'played', 'seekable', 'error', 'volume', 'muted', 'defaultMuted',
+		'loop', 'autoplay', 'controls', 'controlsList', 'playbackRate', 'defaultPlaybackRate', 'preservesPitch',
+		'preload', 'poster', 'videoWidth', 'videoHeight', 'width', 'height', 'playsInline', 'crossOrigin',
+		'textTracks', 'audioTracks', 'videoTracks', 'disablePictureInPicture', 'disableRemotePlayback',
+		'dataset', 'style', 'className', 'classList', 'title', 'hidden', 'id'];
+	var FORWARD_CALLS = ['setAttribute', 'removeAttribute', 'getAttribute', 'hasAttribute', 'toggleAttribute',
+		'requestFullscreen', 'scrollIntoView', 'focus', 'blur', 'click', 'getBoundingClientRect', 'dispatchEvent'];
+	function findDescriptor(obj, key) {
+		for (var o = obj; o; o = Object.getPrototypeOf(o)) {
+			var d = Object.getOwnPropertyDescriptor(o, key);
+			if (d) return d;
+		}
+		return null;
+	}
+	function forwardProperty(v, el, key) {
+		var d = findDescriptor(el, key);
+		if (!d) return;
+		var spec = { configurable: true, enumerable: true, get: function () { return el[key]; } };
+		if (d.set || d.writable) spec.set = function (value) { el[key] = value; };
+		try { Object.defineProperty(v, key, spec); } catch (e) {}
+	}
 
 	// Move everything the page attached to the old video over to its replacement.
 	function carryOver(v, el) {
 		var w = watchers.get(v);
 		if (w) w.forEach(function (obs) { try { obs.unobserve(v); obs.observe(el); } catch (e) {} });
 		var list = listeners.get(v);
+		listeners.delete(v);
 		if (list) list.forEach(function (l) { el.addEventListener(l[0], l[1], l[2]); });
-		['onplay', 'onplaying', 'onpause', 'onended', 'ontimeupdate', 'onloadeddata', 'onloadedmetadata',
-			'oncanplay', 'oncanplaythrough', 'onclick', 'ondblclick', 'onerror', 'onvolumechange'].forEach(function (k) {
+		var handlers = [];
+		for (var k in v) if (k.slice(0, 2) === 'on') handlers.push(k);
+		handlers.forEach(function (k) {
 			if (typeof v[k] === 'function' && el[k] == null) el[k] = v[k];
+			v[k] = null;
+			forwardProperty(v, el, k);
 		});
 		['loop', 'defaultMuted', 'playbackRate', 'defaultPlaybackRate'].forEach(function (k) {
 			try { if (v[k] !== el[k]) el[k] = v[k]; } catch (e) {}
 		});
-		// A game that kept a reference to the old element keeps working through it.
-		['play', 'pause', 'load'].forEach(function (k) {
-			try { v[k] = function () { return el[k].apply(el, arguments); }; } catch (e) {}
+		FORWARD.forEach(function (k) { forwardProperty(v, el, k); });
+		FORWARD_CALLS.forEach(function (k) {
+			if (typeof el[k] === 'function') v[k] = function () { return el[k].apply(el, arguments); };
 		});
-		try {
-			Object.defineProperty(v, 'paused', { configurable: true, get: function () { return el.paused; } });
-			Object.defineProperty(v, 'currentSrc', { configurable: true, get: function () { return el.currentSrc; } });
-		} catch (e) {}
+	}
+	// The game's listeners must not see the old element being emptied (abort, emptied).
+	function detachListeners(v) {
+		var list = listeners.get(v);
+		if (list) list.forEach(function (l) { nativeRemove.call(v, l[0], l[1], l[2]); });
 	}
 
 	function trySwap(v) {
+		// The old element of an earlier swap put back in the page: show the new one there.
+		if (v.__gbTo) {
+			if (v.isConnected && !v.__gbTo.isConnected) v.replaceWith(v.__gbTo);
+			return;
+		}
 		if (!settings.enabled || !settings.swap || v.__boosted || v.querySelector('source')) return;
 		var url = toAbs(v.getAttribute('src'));
 		var el = url && videos.get(url);
@@ -628,7 +690,9 @@ SOFTWARE.
 		videos.delete(url);
 		var wasPlaying = !v.paused;
 		v.replaceWith(el);
+		detachListeners(v);
 		releaseMedia(v);
+		v.__gbTo = el;
 		carryOver(v, el);
 		if (el.autoplay || wasPlaying) { var p = el.play(); if (p && p.catch) p.catch(noop); }
 		stats.swaps++;
@@ -911,7 +975,10 @@ SOFTWARE.
 		document.addEventListener('pointerover', onPoint, true);
 		document.addEventListener('focusin', onPoint, true);
 		document.addEventListener('keydown', function (ev) {
-			if (ev.altKey && !ev.ctrlKey && (ev.key === 'b' || ev.key === 'B')) {
+			// Leave the key alone when the player is typing or the game already used it.
+			var t = ev.target;
+			if (ev.defaultPrevented || (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)))) return;
+			if (ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.key === 'b' || ev.key === 'B')) {
 				ev.preventDefault();
 				if (!settings.button) { settings.button = true; saveSettings(); applyUi(); }
 				togglePanel();

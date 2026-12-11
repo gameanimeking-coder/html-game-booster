@@ -8,11 +8,12 @@ The original file is never modified; a "<name> - Boosted.html" copy and a
 import json
 import os
 import re
+import secrets
 import sys
 from pathlib import Path
 from urllib.parse import unquote
 
-from turbo_engine import find_refs, game_port, list_files
+from turbo_engine import GAME_ID_RE, find_refs, game_port, list_files
 
 HERE = Path(__file__).resolve().parent
 SUFFIX = " - Boosted"
@@ -82,12 +83,14 @@ def game_file_map(html_bytes, root):
 
 def boost(path, script, root=None):
     html = path.read_text(encoding="utf-8", errors="surrogateescape")
-    # Re-boosting a boosted file just refreshes the injected block.
+    # Re-boosting a boosted file just refreshes the injected block, and keeps its id.
+    old = GAME_ID_RE.search(html.encode("utf-8", "surrogateescape"))
+    game_id = old.group(1).decode("ascii") if old else secrets.token_hex(8)
     html = BLOCK_RE.sub("", html)
     stem = path.stem if path.stem.endswith(SUFFIX) else path.stem + SUFFIX
     out = path.with_name(stem + path.suffix)
     files, fixes = game_file_map(html.encode("utf-8", "surrogateescape"), root or path.parent)
-    data = json.dumps({"files": files, "paths": fixes, "port": game_port(out)},
+    data = json.dumps({"id": game_id, "port": game_port(game_id), "files": files, "paths": fixes},
                       separators=(",", ":")).replace("</", "<\\/")
     block = f"{BEGIN}<script>window.__gbData={data};</script>{script}{END}"
     lower = html.lower()

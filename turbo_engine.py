@@ -82,6 +82,11 @@ kernel32.GetCurrentThread.restype = w.HANDLE
 kernel32.SetThreadPriority.argtypes = [w.HANDLE, ctypes.c_int]
 kernel32.WaitForSingleObject.argtypes = [w.HANDLE, w.DWORD]
 kernel32.WaitForSingleObject.restype = w.DWORD
+kernel32.ReleaseMutex.argtypes = [w.HANDLE]
+kernel32.CreateEventW.argtypes = [w.LPVOID, w.BOOL, w.BOOL, w.LPCWSTR]
+kernel32.CreateEventW.restype = w.HANDLE
+kernel32.SetEvent.argtypes = [w.HANDLE]
+kernel32.ResetEvent.argtypes = [w.HANDLE]
 INVALID_HANDLE = w.HANDLE(-1).value
 WAIT_TIMEOUT = 0x102
 GENERIC_READ = 0x80000000
@@ -168,18 +173,39 @@ class Tally:
         return True
 
 
-def game_port(game):
-    """The local port for a game. boost_game.py embeds the same number in the boosted copy."""
+GAME_ID_RE = re.compile(rb'window\.__gbData=\{[^<]*?"id":"([0-9a-f]{16})"')
+
+
+def game_port(game_id):
+    """The local port for a boosted game, from the id boost_game.py gave it.
+
+    The id is random, so two games named alike don't share a port, and moving the
+    game folder keeps it working."""
+    return PORT_BASE + zlib.crc32(game_id.encode("ascii")) % PORT_RANGE
+
+
+def legacy_port(game):
+    """The port copies boosted before game ids existed use: from the folder and file name."""
     game = Path(game)
     tag = zlib.crc32(f"{game.parent.name}/{game.name}".lower().encode("utf-8"))
     return PORT_BASE + tag % PORT_RANGE
 
 
+def read_game_id(raw):
+    """The id in a boosted game file, or None for a copy boosted by an older version."""
+    m = GAME_ID_RE.search(raw)
+    return m.group(1).decode("ascii") if m else None
+
+
 class GameLink:
     """Knows whether the game is open: the page holds a WebSocket here until it closes."""
 
-    def __init__(self, port, on_ram_choice):
+    def __init__(self, port, game_id, on_ram_choice):
         self.on_ram_choice = on_ram_choice
+        # Pages must name this game before they count, so another game that happens to
+        # use the same port can't keep this one open. Older copies send no id.
+        self.game_id = game_id
+        self.verified = set()
         self.server = socket.socket()
         self.server.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         self.server.bind(("127.0.0.1", port))
@@ -203,21 +229,26 @@ class GameLink:
             page.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                          b"Sec-WebSocket-Accept: " + accept + b"\r\n\r\n")
             self.pages.append(page)
+            if self.game_id is None:
+                self.verified.add(page)
         except OSError:
             page.close()
 
-    def _read_messages(self, data):
-        """The page sends one kind of message: its RAM limit in GB, as a short masked text frame."""
+    def _read_messages(self, page, data):
+        """The page sends short masked text frames: "id:<game id>" once, then its RAM limit in GB."""
         at = 0
         while len(data) >= at + 6:
             size = data[at + 1] & 0x7F
             masked = data[at + 1] & 0x80
-            if not masked or size > 8 or len(data) < at + 6 + size:
+            if not masked or size > 125 or len(data) < at + 6 + size:
                 return
             if data[at] & 0x0F == 1:
                 mask = data[at + 2:at + 6]
                 text = bytes(b ^ mask[i % 4] for i, b in enumerate(data[at + 6:at + 6 + size]))
-                if text.isdigit():
+                if text.startswith(b"id:"):
+                    if self.game_id is not None and text[3:].decode("ascii", "replace") == self.game_id:
+                        self.verified.add(page)
+                elif text.isdigit() and page in self.verified:
                     self.on_ram_choice(int(text))
             at += 6 + size
 
@@ -237,12 +268,13 @@ class GameLink:
                 except OSError:
                     data = b""
                 if data:
-                    self._read_messages(data)
+                    self._read_messages(sock, data)
                 else:
                     self.pages.remove(sock)
+                    self.verified.discard(sock)
                     sock.close()
             now = time.perf_counter()
-            if self.pages:
+            if self.verified:
                 connected = True
                 empty_since = None
             elif connected:
@@ -522,12 +554,17 @@ def run(game, open_game=True):
             pass
 
     root = str(game.parent)
-    port = game_port(game)
+    raw = game.read_bytes()
+    game_id = read_game_id(raw)
+    port = game_port(game_id) if game_id else legacy_port(game)
 
-    # One engine per game. If it's already serving the game, a new launch just opens another
-    # page. If it's busy clearing RAM after a close, wait and take over from it.
-    tag = zlib.crc32(root.lower().encode("utf-8"))
+    # One engine per game folder, since it fills and clears the cache for the whole folder.
+    # If it's already serving this game, a new launch just opens another page. If it's busy
+    # clearing RAM after a close, wait and take over from it. If it's serving another game
+    # from the same folder, that engine already holds the folder in RAM: just open the game.
+    tag = zlib.crc32(os.path.normcase(root).encode("utf-8"))
     mutex = kernel32.CreateMutexW(None, False, f"Local\\HtmlGameTurboEngine-{tag:08x}")
+    closing = kernel32.CreateEventW(None, True, False, f"Local\\HtmlGameTurboEngine-closing-{tag:08x}")
     if kernel32.WaitForSingleObject(mutex, 0) == WAIT_TIMEOUT:
         try:
             socket.create_connection(("127.0.0.1", port), timeout=1).close()
@@ -535,7 +572,18 @@ def run(game, open_game=True):
                 os.startfile(game)
             return
         except OSError:
-            kernel32.WaitForSingleObject(mutex, int(HANDOFF_WAIT * 1000))
+            pass
+        if kernel32.WaitForSingleObject(closing, 0) == WAIT_TIMEOUT:
+            if open_game:
+                os.startfile(game)
+            log("another game from this folder is open with the engine: opened this one without a second engine")
+            return
+        if kernel32.WaitForSingleObject(mutex, int(HANDOFF_WAIT * 1000)) == WAIT_TIMEOUT:
+            if open_game:
+                os.startfile(game)
+            log("the engine for this folder is still clearing RAM: opened the game without the engine")
+            return
+    kernel32.ResetEvent(closing)
 
     ram = RamLimit()
 
@@ -544,15 +592,17 @@ def run(game, open_game=True):
             log(f"RAM limit set to {gb} GB")
 
     try:
-        link = GameLink(port, on_ram_choice)
+        link = GameLink(port, game_id, on_ram_choice)
     except OSError:
         # Without the link the engine can't tell when to clear, so it doesn't fill RAM at all.
         if open_game:
             os.startfile(game)
         log(f"local port {port} is taken by another program: opened the game without the engine")
+        kernel32.ReleaseMutex(mutex)
+        kernel32.CloseHandle(mutex)
+        kernel32.CloseHandle(closing)
         return
 
-    raw = game.read_bytes()
     if open_game:
         os.startfile(game)
     log(f"read game file ({len(raw) / 1e6:.1f} MB)" + (" and opened it" if open_game else "") +
@@ -587,6 +637,7 @@ def run(game, open_game=True):
     closed_at = time.perf_counter()
     log("game closed" if connected else
         f"the game page never connected in {FIRST_CONNECT:.0f}s: if this is an older Boosted copy, boost it again")
+    kernel32.SetEvent(closing)  # before the port closes, so a new launch knows to wait
     link.close()
     stop.set()
     loader.join()
@@ -595,7 +646,9 @@ def run(game, open_game=True):
     log(f"cleared {cleared} files from RAM in {time.perf_counter() - closed_at:.1f}s. Windows file cache: "
         f"{cache_before / 1e9:.2f} GB at start, {cache_full / 1e9:.2f} GB at close, "
         f"{windows_cache_bytes() / 1e9:.2f} GB now")
+    kernel32.ReleaseMutex(mutex)
     kernel32.CloseHandle(mutex)
+    kernel32.CloseHandle(closing)
 
 
 def main():
