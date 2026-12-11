@@ -23,7 +23,7 @@ Delete everything from the HTML-GAME-BOOSTER:BEGIN line to the HTML-GAME-BOOSTER
 
 WHAT THIS VERSION DOES
 Loads images, videos and sounds up to 3 clicks ahead of the player, for Twine games (SugarCube and Harlowe).
-It does not load the whole game into RAM. That needs the full tool with Python:
+It does not load the whole game into RAM. That needs the full tool, HTML Game Booster.exe:
 https://github.com/gameanimeking-coder/html-game-booster
 
 MIT License
@@ -49,8 +49,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 -->
 <script>
-/*! HTML Game Booster v1.2 - load-radius media preloader for HTML / Twine games.
- *  Injected by boost_game.py. Safe to remove: delete the block between the
+/*! HTML Game Booster v2.0.0 - load-radius media preloader for HTML / Twine games.
+ *  Injected by HTML Game Booster.exe. Safe to remove: delete the block between the
  *  HTML-GAME-BOOSTER markers, or just play the original (unboosted) file.
  *
  *  What it does:

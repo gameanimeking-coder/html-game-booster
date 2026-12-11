@@ -16,16 +16,17 @@ goes wrong, including broken games, lost saves, lost data or any other damage. K
 of your games and saves. See LICENSE for the full terms.
 
 How to use
-  1. Drag a game's .html file (or the whole game folder) onto "Boost Game.bat".
-     Or double-click "Boost Game.bat" and pick the file(s).
+  1. Drag a game's .html file (or the whole game folder) onto "HTML Game Booster.exe".
+     Or double-click "HTML Game Booster.exe" and pick the file(s).
   2. Two files appear next to the game:
        "<game> - Turbo.bat"     double-click this to play
        "<game> - Boosted.html"  the boosted copy it opens
   The original file is never changed. Saves carried over in testing, but this isn't
   guaranteed, so use it at your own risk and back them up first.
   After a game update, just boost the new version again.
+  Games boosted with the old Python version (1.x) need boosting again once, with the exe.
 
-Copy and paste version (no Python needed)
+Copy and paste version (nothing to run)
   For developers and coders who want to add it to a game's HTML by hand, at their own
   risk. Casual players should use the full version above.
   Open "Copy Paste Code.txt". It has step-by-step instructions at the top, and you copy
@@ -35,9 +36,9 @@ Copy and paste version (no Python needed)
     is cleared on close. The browser handles memory as usual.
   - It doesn't know which files the game really has, so "Missing/failed" in the panel
     can be high. That's harmless. Each missing file is only tried once.
-  - After changing booster.js, run make_paste_file.py to rebuild it.
+  - After changing booster.js, rebuild it with: html-game-booster.exe --make-paste
 
-Turbo Engine (turbo_engine.py)
+Turbo Engine (built into HTML Game Booster.exe)
   A game on a hard drive is slow because every file costs a disk seek. The engine
   opens the game right away, then loads its files into the Windows file cache in the
   background, in the order they sit on the disk.
@@ -47,7 +48,7 @@ Turbo Engine (turbo_engine.py)
     already in RAM stays until you close the game.
   - Within the limit it reads images, sounds and scripts whole, then the opening 2 MB of
     each video, then the rest of the videos with whatever is left. To change the size of
-    the opening, edit VIDEO_HEAD at the top of the file.
+    the opening, edit VIDEO_HEAD in src/engine.rs and build it again.
   - Once it reaches the limit it waits, using no disk, until you raise it or close the game.
   - The limit covers what the engine reads and the decoded images the in-game script
     holds. Files the browser reads as you play also use the cache, and those are cleared
@@ -60,8 +61,12 @@ Turbo Engine (turbo_engine.py)
     The tab still works when you return, just without the engine. Launch it again to
     get the speed back.
   - Only the game's own files are cleared. Other things Windows has cached are untouched.
-  - It uses a local connection (127.0.0.1) that only local game pages can use.
-  - turbo_engine.log shows what the last run did, including how much RAM it released.
+  - It uses a local connection (127.0.0.1) that only local game pages can use. Each
+    boosted game has its own id, so only that game's page keeps its engine running.
+  - One engine runs per game folder. If you open a second game from the same folder,
+    it opens straight away and shares the engine that's already running.
+  - turbo_engine.log (next to the exe) shows what the last run did, including how much
+    RAM it released.
 
 In game
   Press Alt+B (or click the faint lightning button bottom-left) for the panel:
@@ -94,7 +99,12 @@ What to expect
   - Files not yet read are as slow as before, so the first minutes after a restart
     improve as the sweep runs. Large games may not fit within the limit.
 
-Needs Python 3 (the "py" launcher). Files: turbo_engine.py (loading engine),
-booster.js (in-game script), boost_game.py (injector), Boost Game.bat (drag and drop).
-Keep these together: the Turbo launchers point at this folder. If you move it,
-boost the games again.
+Needs Windows 10 or 11 (64-bit). Nothing to install: HTML Game Booster.exe does
+everything (boosting and the Turbo Engine), with the in-game script built in.
+Keep the exe where it is: the Turbo launchers point at it. If you move it, boost the
+games again.
+
+Building from source
+  Install Rust (https://rustup.rs), then in this folder run: cargo build --release
+  The exe is target\release\html-game-booster.exe. booster.js is built into it, so
+  rebuild after changing booster.js. Run the tests with: cargo test

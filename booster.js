@@ -1,5 +1,5 @@
-/*! HTML Game Booster v1.2 - load-radius media preloader for HTML / Twine games.
- *  Injected by boost_game.py. Safe to remove: delete the block between the
+/*! HTML Game Booster v2.0.0 - load-radius media preloader for HTML / Twine games.
+ *  Injected by HTML Game Booster.exe. Safe to remove: delete the block between the
  *  HTML-GAME-BOOSTER markers, or just play the original (unboosted) file.
  *
  *  What it does:
