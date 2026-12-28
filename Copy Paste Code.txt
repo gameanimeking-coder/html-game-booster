@@ -49,7 +49,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 -->
 <script>
-/*! HTML Game Booster v2.1.3 - load-radius media preloader for HTML / Twine games.
+/*! HTML Game Booster v2.1.4 - load-radius media preloader for HTML / Twine games.
  *  Injected by HTML Game Booster.exe. Safe to remove: delete the block between the
  *  HTML-GAME-BOOSTER markers, or just play the original (unboosted) file.
  *
@@ -66,6 +66,8 @@ SOFTWARE.
  *     copies of oversized ones, so they appear without freezing the game.
  *   - Follows the game's own data tables and the routes the player has taken before,
  *     for games that move between passages from script instead of links.
+ *   - Removes page-wide handlers that earlier visits to a screen left behind, which would
+ *     otherwise pile up and keep every old screen in memory.
  *   - Files it cannot hold in memory still get read once, which puts them in the
  *     Windows file cache: a big win when the game lives on a hard drive.
  */
@@ -74,7 +76,7 @@ SOFTWARE.
 	if (window.__gameBooster) return;
 
 	var STORE_KEY = 'htmlGameBooster.settings';
-	var settings = { enabled: true, swap: true, keepPlaying: true, smooth: true, button: true, radius: 3, ramGB: 4 };
+	var settings = { enabled: true, swap: true, keepPlaying: true, smooth: true, tidy: true, button: true, radius: 3, ramGB: 4 };
 	var RAM_CHOICES = [2, 4, 8]; // the most the booster may use. Nothing above 8 GB is accepted.
 	try {
 		var saved = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
@@ -479,7 +481,7 @@ SOFTWARE.
 	var activeNearFiles = 0;  // near images and sounds being read; far loads wait for these
 	var queue = [];
 	var holdVideos = new Set();
-	var stats = { swaps: 0, scans: 0, failed: 0, turns: 0, lighter: 0 };
+	var stats = { swaps: 0, scans: 0, failed: 0, turns: 0, lighter: 0, tidied: 0 };
 
 	// Games may replace window.Image, or its src, with versions that behave differently.
 	function newImage() { return document.createElement('img'); }
@@ -752,8 +754,11 @@ SOFTWARE.
 	// they use later. A swap must carry all of that over to the new element, or the clip
 	// never starts. So remember who watches and listens to each video, and after a swap
 	// send everything done to the old element on to the new one (old.__gbTo).
-	var watchers = new WeakMap();   // video -> Set of observers watching it
-	var watched = new WeakMap();    // observer -> Set of videos it watches
+	// Nothing here may lead from an observer to its videos: a clip kept alive keeps the whole
+	// screen it was on in memory. So disconnect() starts a new round instead of listing them.
+	var watchers = new WeakMap();   // video -> Map of observer -> the round it was observed in
+	var rounds = new WeakMap();     // observer -> how often it was disconnected
+	function roundOf(obs) { return rounds.get(obs) || 0; }
 	var listeners = new WeakMap();  // video -> list of [type, fn, options]
 	function isVideo(el) { return !!el && el.nodeType === 1 && el.tagName === 'VIDEO'; }
 	function liveVideo(el) { return el && el.__gbTo ? el.__gbTo : el; }
@@ -764,22 +769,18 @@ SOFTWARE.
 		P.observe = function (el, options) {
 			el = liveVideo(el);
 			if (isVideo(el)) {
-				if (!watchers.has(el)) watchers.set(el, new Set());
-				watchers.get(el).add(this);
-				if (!watched.has(this)) watched.set(this, new Set());
-				watched.get(this).add(el);
+				if (!watchers.has(el)) watchers.set(el, new Map());
+				watchers.get(el).set(this, roundOf(this));
 			}
 			return arguments.length > 1 ? observe.call(this, el, options) : observe.call(this, el);
 		};
 		P.unobserve = function (el) {
 			el = liveVideo(el);
 			if (watchers.has(el)) watchers.get(el).delete(this);
-			if (watched.has(this)) watched.get(this).delete(el);
 			return unobserve.call(this, el);
 		};
 		P.disconnect = function () {
-			var set = watched.get(this);
-			if (set) { set.forEach(function (el) { var w = watchers.get(el); if (w) w.delete(this); }, this); set.clear(); }
+			rounds.set(this, roundOf(this) + 1);
 			return disconnect.apply(this, arguments);
 		};
 	}
@@ -856,7 +857,7 @@ SOFTWARE.
 	// Move everything the page attached to the old video over to its replacement.
 	function carryOver(v, el) {
 		var w = watchers.get(v);
-		if (w) w.forEach(function (obs) { try { obs.unobserve(v); obs.observe(el); } catch (e) {} });
+		if (w) w.forEach(function (round, obs) { if (round === roundOf(obs)) try { obs.unobserve(v); obs.observe(el); } catch (e) {} });
 		var list = listeners.get(v);
 		listeners.delete(v);
 		if (list) list.forEach(function (l) { el.addEventListener(l[0], l[1], l[2]); });
@@ -964,6 +965,41 @@ SOFTWARE.
 			for (var i = 0; i < list.length; i++) clipWatcher.observe(list[i]);
 		}
 	}
+
+	/* ---------- cleaning up after old screens ---------- */
+
+	// Many games add a handler to the whole page each time a screen opens and never remove it.
+	// Each one keeps its old screen in memory, and old mouse handlers all run on every move, so
+	// the game gets slower the longer it's played. When the same line of code adds the same
+	// handler again on a later turn, the ones from earlier turns are removed.
+	var turn = 0, handlersBy = new Map(); // code and place -> { turn, list of [fn, options] }
+	function turnKey() { return turn + '|' + currentPassage(); }
+	function tidyHandlers(target, name) {
+		var add = target.addEventListener, remove = target.removeEventListener;
+		target.addEventListener = function (type, fn, options) {
+			if (settings.tidy && typeof fn === 'function') {
+				try { dropOld(type, fn, options, new Error().stack); } catch (e) {}
+			}
+			return add.apply(this || target, arguments);
+		};
+		function dropOld(type, fn, options, stack) {
+			if (options && typeof options === 'object' && (options.once || options.signal)) return;
+			var code = Function.prototype.toString.call(fn);
+			// These look the same whatever they do, so they can't be told apart.
+			if (/\[native code\]|event\.triggered/.test(code)) return;
+			var place = String(stack).split('\n').filter(function (l) { return /:\d+/.test(l); }).slice(1, 4).join('\n');
+			if (!place) return;
+			var key = [name, type, captureOf(options), place, code].join('\n'), now = turnKey(), entry = handlersBy.get(key);
+			if (entry && entry.turn !== now) {
+				entry.list.forEach(function (h) { if (h[0] !== fn) { remove.call(target, type, h[0], h[1]); stats.tidied++; } });
+				entry = null;
+			}
+			if (!entry) handlersBy.set(key, entry = { turn: now, list: [] });
+			entry.list.push([fn, options]);
+		}
+	}
+	tidyHandlers(window, 'window');
+	tidyHandlers(document, 'document');
 
 	/* ---------- scanning ---------- */
 
@@ -1152,6 +1188,7 @@ SOFTWARE.
 			'\nPassages in range: ' + (ringSizes.join(' + ') || '0') + (facing ? '  (facing a link)' : '') +
 			'\nInstant swaps: ' + stats.swaps +
 			'\nPictures drawn ahead: ' + drawn.size + '   Lighter: ' + stats.lighter +
+			'\nLeftovers removed: ' + stats.tidied +
 			'\nQueued: ' + queue.length + '   Loading: ' + inflight.size +
 			(stats.failed ? '\nMissing/failed: ' + stats.failed : '');
 	}
@@ -1178,6 +1215,7 @@ SOFTWARE.
 			'<label><input type="checkbox" data-opt="swap"> Instant video start</label>' +
 			'<label><input type="checkbox" data-opt="keepPlaying"> Keep clips playing</label>' +
 			'<label><input type="checkbox" data-opt="smooth"> Smooth big pictures</label>' +
+			'<label><input type="checkbox" data-opt="tidy"> Clean up old screens</label>' +
 			'<label><input type="checkbox" data-opt="button"> Show \u26A1 button</label>' +
 			'<label>Load radius <select data-radius><option value="1">1 click</option><option value="2">2 clicks</option><option value="3">3 clicks</option></select></label>' +
 			'<label>RAM limit <select data-ram><option value="2">2 GB</option><option value="4">4 GB</option><option value="8">8 GB</option></select></label>' +
@@ -1244,7 +1282,10 @@ SOFTWARE.
 		lightenIn(document.body);
 		watchClips(document.body);
 		document.addEventListener('ended', onEnded, true);
-		if (window.jQuery) jQuery(document).on(':passagedisplay', function () { requestScan(true); });
+		if (window.jQuery) {
+			jQuery(document).on(':passageinit', function () { turn++; });
+			jQuery(document).on(':passagedisplay', function () { requestScan(true); });
+		}
 		document.addEventListener('pointerover', onPoint, true);
 		document.addEventListener('focusin', onPoint, true);
 		document.addEventListener('keydown', function (ev) {

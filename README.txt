@@ -76,7 +76,7 @@ Turbo Engine (built into HTML Game Booster.exe)
 In game
   Press Alt+B (or click the faint lightning button bottom-left) for the panel:
   stats, the load radius, the RAM limit, and switches for "Preload ahead",
-  "Instant video start" and "Keep clips playing".
+  "Instant video start", "Keep clips playing" and "Clean up old screens".
   "Keep clips playing" loops muted clips that would otherwise play once and freeze, and
   starts muted ones the game never started. Clips with sound or player controls, and
   clips whose end the game waits for, are left alone.
@@ -109,6 +109,13 @@ Big pictures
   - The next passages' big pictures are drawn ahead, unseen, so they appear at once.
   - On PCs with 4 GB of RAM or less, fewer pictures are drawn ahead, to save memory.
   - Turn it off with "Smooth big pictures" in the panel.
+
+Clean up old screens
+  Many games add mouse and click handlers to the page each time a screen opens and never
+  remove them. They pile up, keep every old screen in memory, and make the game slower the
+  longer you play. When a screen adds the same handler again, the booster removes the one
+  from the earlier visit. If something in a game stops responding, turn this off in the panel
+  and reload the page.
 
 What else the in-game script does
   - Finds what each passage can show, including random picks from setup lists,
