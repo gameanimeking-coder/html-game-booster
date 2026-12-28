@@ -30,12 +30,15 @@ use std::time::{Duration, Instant};
 
 use crate::link::GameLink;
 use crate::refs::{clean_ref, find_refs, is_video, is_warm_file, startup_slices, unquote};
+use crate::shrink::FOLDER_SUFFIX;
 use crate::win;
 
 const RAM_CHOICES: [u64; 3] = [2, 4, 8]; // GB the engine may read into the file cache. Nothing else is accepted.
 const RAM_DEFAULT: u64 = 4;
 const RAM_FLOOR: f64 = 0.10; // stop if less than this share of RAM is available
 pub const VIDEO_HEAD: u64 = 2 * 1024 * 1024; // how much of each video gets cached: enough for an instant start
+const VIDEO_TAIL: u64 = 256 * 1024; // and its end, where many videos keep the index the browser reads first
+const SCRIPT_MAX: u64 = 32 * 1024 * 1024; // most bytes of the game's own scripts searched for file names
 const CHUNK: usize = 256 * 1024;
 const BUSY_SAMPLES: usize = 16; // recent disk checks to look at
 const BUSY_HITS: usize = 3; // checks finding someone else's request that mean "the game is busy"
@@ -290,7 +293,11 @@ fn build_tiers(root: &Path, html_refs: &[&[u8]]) -> (Vec<Tier>, usize) {
     for (path, size) in list_files(root) {
         let rel = relative(&path, root).replace('\\', "/").to_lowercase();
         let video = is_video(&path.to_string_lossy());
-        if names.contains(rel.rsplit('/').next().unwrap_or("")) {
+        // The booster's lighter copies are what the game shows, so they count as named.
+        let copy = rel.split('/').next().unwrap_or("").ends_with(&FOLDER_SUFFIX.to_lowercase());
+        if copy {
+            named_small.push((path, size));
+        } else if names.contains(rel.rsplit('/').next().unwrap_or("")) {
             if let Some((top, _)) = rel.split_once('/') {
                 known_top.insert(top.to_string());
             }
@@ -318,7 +325,7 @@ fn build_tiers(root: &Path, html_refs: &[&[u8]]) -> (Vec<Tier>, usize) {
     (tiers, skipped)
 }
 
-fn relative(path: &Path, root: &Path) -> String {
+pub fn relative(path: &Path, root: &Path) -> String {
     path.strip_prefix(root).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string_lossy().into_owned())
 }
 
@@ -373,6 +380,10 @@ fn sweep(root: &Path, html_refs: &[&[u8]], log: &Logger, stop: &AtomicBool, ram:
                 break;
             }
             let n = warm(path, &mut buf, Some(watch), limit, stop, if finishing { VIDEO_HEAD } else { 0 });
+            if limit.is_some_and(|l| *size > l + VIDEO_TAIL) {
+                // Read again by the tier that finishes the video, but from RAM: count it only there.
+                warm(path, &mut buf, Some(watch), Some(VIDEO_TAIL), stop, size - VIDEO_TAIL);
+            }
             if !finishing {
                 tally.files += 1;
             }
@@ -419,7 +430,20 @@ fn load_game(data: Vec<u8>, root: PathBuf, log: Logger, stop: Arc<AtomicBool>, r
         }
     }
     log.log(&format!("start-up files ready: {}, {:.0} MB", tally.files, tally.bytes as f64 / 1e6));
-    let refs = find_refs(&data);
+    // Many games keep their file names in separate scripts instead of the story.
+    let mut scripts = Vec::new();
+    let mut script_bytes = 0;
+    for (path, size) in list_files(&root) {
+        if crate::refs::extension(&path.to_string_lossy()) != "js" || script_bytes + size > SCRIPT_MAX {
+            continue;
+        }
+        if let Ok(text) = std::fs::read(&path) {
+            script_bytes += size;
+            scripts.push(text);
+        }
+    }
+    let mut refs = find_refs(&data);
+    refs.extend(scripts.iter().flat_map(|s| find_refs(s)));
     sweep(&root, &refs, &log, &stop, &ram, &mut tally, &mut watch);
     log.log(&format!("sweep finished: {} files, {:.2} GB read", tally.files, tally.bytes as f64 / GB));
 }

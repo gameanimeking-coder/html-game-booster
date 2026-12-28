@@ -3,11 +3,11 @@
 //! The original file is never modified; a "<name> - Boosted.html" copy and a
 //! "<name> - Turbo.bat" launcher are written next to it.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::engine::{game_port, list_files, read_game_id};
-use crate::refs::{extension, find_refs, unquote};
+use crate::engine::{game_port, list_files, read_game_id, relative};
+use crate::refs::extension;
+use crate::shrink::{make_copies, FOLDER_SUFFIX};
 
 pub const SUFFIX: &str = " - Boosted";
 pub const BEGIN: &str = "<!-- HTML-GAME-BOOSTER:BEGIN -->";
@@ -81,46 +81,14 @@ fn json_string(text: &str) -> String {
     out
 }
 
-/// What the in-game script needs to know about the game folder.
-///
-/// Returns (files, fixes). files lists every game file, so the script never spends
-/// its limits on a path that doesn't exist, even one the game builds while running.
-/// fixes maps paths that don't resolve as written to the one file they can mean.
-fn game_file_map(html: &[u8], root: &Path) -> (Vec<String>, Vec<(String, String)>) {
-    let mut by_name: HashMap<String, Vec<String>> = HashMap::new();
-    let mut files = Vec::new();
-    for (file, _) in list_files(root) {
-        let rel = file
-            .strip_prefix(root)
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| file.to_string_lossy().into_owned())
-            .replace('\\', "/");
-        files.push(rel.to_lowercase());
-        by_name.entry(rel.rsplit('/').next().unwrap_or("").to_lowercase()).or_default().push(rel);
-    }
-    let mut fixes = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for r in find_refs(html) {
-        if !seen.insert(r) {
-            continue;
-        }
-        let text = String::from_utf8_lossy(r).into_owned();
-        if text.contains("://") || text.contains('$') || text.chars().count() > 240 {
-            continue;
-        }
-        let rel = unquote(&text).replace('\\', "/");
-        if root.join(&rel).exists() {
-            continue;
-        }
-        if let Some(found) = by_name.get(&rel.rsplit('/').next().unwrap_or("").to_lowercase()) {
-            if found.len() == 1 {
-                fixes.push((text.to_lowercase(), found[0].clone()));
-            }
-        }
-    }
-    fixes.sort();
-    fixes.dedup_by(|a, b| a.0 == b.0);
-    (files, fixes)
+/// Every game file, so the in-game script never spends its limits on a path that doesn't
+/// exist, and can find a file the story names without its folder.
+fn game_files(root: &Path) -> Vec<String> {
+    list_files(root)
+        .into_iter()
+        .map(|(file, _)| relative(&file, root).replace('\\', "/"))
+        .filter(|rel| !rel.split('/').next().unwrap_or("").ends_with(FOLDER_SUFFIX))
+        .collect()
 }
 
 /// A random id for a game, 16 hex digits.
@@ -157,6 +125,7 @@ fn insert_point(html: &[u8]) -> usize {
 pub struct Boosted {
     pub out: PathBuf,
     pub twine: bool,
+    pub lighter: usize,
 }
 
 pub fn boost(path: &Path, script: &str, exe: &Path) -> std::io::Result<Boosted> {
@@ -169,15 +138,19 @@ pub fn boost(path: &Path, script: &str, exe: &Path) -> std::io::Result<Boosted> 
     let suffix = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
     let out = path.with_file_name(format!("{out_stem}{suffix}"));
     let root = path.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
-    let (files, fixes) = game_file_map(&html, &root);
+    let files = game_files(&root);
+    let light_dir = format!("{}{FOLDER_SUFFIX}", name.strip_suffix(SUFFIX).unwrap_or(&name));
+    let light = make_copies(&root, &root.join(&light_dir), &files, crate::win::screen_height());
     let files_json: Vec<String> = files.iter().map(|f| json_string(f)).collect();
-    let fixes_json: Vec<String> = fixes.iter().map(|(k, v)| format!("{}:{}", json_string(k), json_string(v))).collect();
+    let light_json: Vec<String> =
+        light.iter().map(|l| format!("{}:[{},{},{}]", json_string(&l.rel.to_lowercase()), l.width, l.height, l.light_width)).collect();
     let data = format!(
-        "{{\"id\":{},\"port\":{},\"files\":[{}],\"paths\":{{{}}}}}",
+        "{{\"id\":{},\"port\":{},\"files\":[{}],\"lightDir\":{},\"light\":{{{}}}}}",
         json_string(&game_id),
         game_port(&game_id),
         files_json.join(","),
-        fixes_json.join(",")
+        json_string(&light_dir),
+        light_json.join(",")
     )
     .replace("</", "<\\/");
     let block = format!("{BEGIN}<script>window.__gbData={data};</script>{script}{END}");
@@ -187,7 +160,7 @@ pub fn boost(path: &Path, script: &str, exe: &Path) -> std::io::Result<Boosted> 
     write_launcher(&out, exe)?;
     let has = |needle: &[u8]| crate::refs::find(&html, needle, 0).is_some();
     let twine = has(b"<tw-storydata") || has(b"id=\"store-area\"") || has(b"id=\"storeArea\"");
-    Ok(Boosted { out, twine })
+    Ok(Boosted { out, twine, lighter: light.len() })
 }
 
 /// Create "<game> - Turbo.bat": double-click it to load the game through the Turbo Engine.

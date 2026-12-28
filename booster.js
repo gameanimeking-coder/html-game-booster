@@ -1,4 +1,4 @@
-/*! HTML Game Booster v2.0.0 - load-radius media preloader for HTML / Twine games.
+/*! HTML Game Booster v2.1.0 - load-radius media preloader for HTML / Twine games.
  *  Injected by HTML Game Booster.exe. Safe to remove: delete the block between the
  *  HTML-GAME-BOOSTER markers, or just play the original (unboosted) file.
  *
@@ -11,6 +11,10 @@
  *     setup lists they use) can show, and loads them in the background.
  *   - Keeps a small pool of fully buffered <video> elements and swaps them in
  *     when the game inserts the same video, so clips start instantly.
+ *   - Draws the next big pictures ahead, unseen and at screen size, and shows lighter
+ *     copies of oversized ones, so they appear without freezing the game.
+ *   - Follows the game's own data tables and the routes the player has taken before,
+ *     for games that move between passages from script instead of links.
  *   - Files it cannot hold in memory still get read once, which puts them in the
  *     Windows file cache: a big win when the game lives on a hard drive.
  */
@@ -19,7 +23,7 @@
 	if (window.__gameBooster) return;
 
 	var STORE_KEY = 'htmlGameBooster.settings';
-	var settings = { enabled: true, swap: true, button: true, radius: 3, ramGB: 4 };
+	var settings = { enabled: true, swap: true, smooth: true, button: true, radius: 3, ramGB: 4 };
 	var RAM_CHOICES = [2, 4, 8]; // the most the booster may use. Nothing above 8 GB is accepted.
 	try {
 		var saved = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
@@ -45,6 +49,8 @@
 		sliceMs: 6,         // most time one step of the ring walk may hold the page
 		hoverDelay: 80,     // ms a pointer must rest on a link before loading turns that way
 		bootWait: 5000,     // ms to wait for the page's load event before loading anyway
+		drawAhead: { count: 10, bytes: 268435456, minPixels: 700000 },  // big pictures kept drawn, ready to show
+		routes: { perPassage: 8, passages: 500 },  // remembered moves between passages
 		perSetupRef: 60,    // media strings taken from one setup.* object
 		expandChars: 300000,
 		concurrency: { video: 2, image: 4, audio: 1 },
@@ -56,7 +62,7 @@
 		image: /\.(webp|png|jpe?g|gif|avif|bmp|svg)$/i,
 		audio: /\.(ogg|oga|mp3|wav|m4a|opus|flac|aac)$/i
 	};
-	var MEDIA_RE = /[^\s"'`()<>\[\]{}|,;=\\]+\.(?:webm|mp4|m4v|ogv|mov|webp|png|jpe?g|gif|avif|bmp|svg|ogg|oga|mp3|wav|m4a|opus|flac|aac)(?![\w.])/gi;
+	var MEDIA_RE = /[^\s"'`()<>\[\]{}|,;=\\*]+\.(?:webm|mp4|m4v|ogv|mov|webp|png|jpe?g|gif|avif|bmp|svg|ogg|oga|mp3|wav|m4a|opus|flac|aac)(?![\w.])/gi;
 	var LINK_RE = /\[\[([^\]]+)\]\]/g;
 	var LABELLED_RE = /(?:link-goto:|<<(?:link|button)\s)\s*["']([^"']+)["'][\s,]+["']([^"']+)["']/g;
 	var STR_RE = /"((?:[^"\\\n]|\\.){1,150})"|'((?:[^'\\\n]|\\.){1,150})'/g;
@@ -71,9 +77,9 @@
 		for (var k in EXT) if (EXT[k].test(path)) return k;
 		return null;
 	}
-	// The game folder as it was when boosted: corrected paths and the list of real files.
+	// The game folder as it was when boosted: every real file, and the lighter copies made.
 	var gameData = window.__gbData || {};
-	var PATHS = gameData.paths || {};
+	var LIGHT = gameData.light || {};
 	// Tells the Turbo Engine the game is open. Closing the page cuts this, and the engine
 	// then clears the game from RAM. If the game wasn't started through it, nothing happens.
 	(function connect(tries) {
@@ -88,26 +94,49 @@
 		};
 		link.onclose = function () { if (tries > 0) setTimeout(function () { connect(tries - 1); }, 1000); };
 	})(5);
-	var gameFiles = null, gameDir = '';
+	var gameFiles = null, gameDir = '', folderOf = null;
 	function decodedUrl(url) {
 		var plain = url.replace(/[?#].*$/, '');
 		try { plain = decodeURIComponent(plain); } catch (e) {}
-		return plain.toLowerCase();
+		return plain;
 	}
-	function isGameFile(url) {
-		if (!gameData.files || !gameData.files.length || !/^file:/i.test(url)) return true;
-		if (!gameFiles) {
-			gameFiles = new Set(gameData.files);
-			gameData.files = [''];
-			gameDir = decodedUrl(document.baseURI).replace(/[^\/]*$/, '');
-		}
+	function urlPath(path) {
+		return encodeURI(path).replace(/[?#,]/g, encodeURIComponent);
+	}
+	// Reads the file list on first use. folderOf: file name -> its folder, or null if several share the name.
+	function loadFileList() {
+		gameFiles = new Set();
+		folderOf = new Map();
+		gameDir = decodedUrl(document.baseURI).replace(/[^\/]*$/, '');
+		(gameData.files || []).forEach(function (rel) {
+			var low = rel.toLowerCase(), cut = rel.lastIndexOf('/') + 1, name = low.slice(cut);
+			gameFiles.add(low);
+			folderOf.set(name, folderOf.has(name) ? null : rel.slice(0, cut));
+		});
+		gameData.files = [''];
+	}
+	function hasFileList() { return !!(gameFiles || (gameData.files && gameData.files.length)) && /^file:/i.test(document.baseURI); }
+	// The path of a url inside the game folder, or null.
+	function gamePath(url) {
+		if (!gameFiles) loadFileList();
 		var full = decodedUrl(url);
-		return full.indexOf(gameDir) === 0 && gameFiles.has(full.slice(gameDir.length));
+		return full.slice(0, gameDir.length).toLowerCase() === gameDir.toLowerCase() ? full.slice(gameDir.length) : null;
 	}
 	function resolvePath(path) {
-		var key = String(path).toLowerCase();
-		var url = toAbs(Object.prototype.hasOwnProperty.call(PATHS, key) ? PATHS[key] : path);
-		return url && isGameFile(url) ? url : null;
+		var url = toAbs(path);
+		if (!url || !hasFileList() || !/^file:/i.test(url)) return url;
+		var rel = gamePath(url);
+		if (rel !== null && gameFiles.has(rel.toLowerCase())) return url;
+		// Stories often name a file without its folder and let a script add it.
+		// Keep the name as written: the game asks for it with the same letters.
+		var name = decodedUrl(url).split('/').pop(), folder = folderOf.get(name.toLowerCase());
+		return folder == null ? null : toAbs(urlPath(folder + name));
+	}
+	// The lighter copy of an oversized picture: { url, width, full }, or null.
+	function lightCopy(url) {
+		if (!settings.smooth || !gameData.lightDir || !/^file:/i.test(url)) return null;
+		var rel = gamePath(url), size = rel !== null && LIGHT[rel.toLowerCase()];
+		return size ? { url: toAbs(urlPath(gameData.lightDir + '/' + rel)), width: size[2], height: Math.round(size[1] * size[2] / size[0]), full: size[0] } : null;
 	}
 	function toAbs(path) {
 		if (!path || /^(data|blob|javascript):/i.test(path) || path.indexOf('$') !== -1) return null;
@@ -303,7 +332,81 @@
 				if (m[1] in vars) collectStrings(vars[m[1]], refs, refs.length + LIMITS.perSetupRef);
 			}
 		}
+		tableStrings(name).forEach(function (text) { matchMedia(text, refs); });
 		return urls.concat(refs);
+	}
+
+	/* ---------- games that move by script: data tables and remembered routes ---------- */
+
+	// Script-driven games keep an object per passage somewhere in their globals, such as
+	// data.scenes.list[passage]. Any plain object keyed mostly by passage names counts.
+	var tables = null;
+	function isPlain(v) {
+		if (!v || typeof v !== 'object') return false;
+		var proto = Object.getPrototypeOf(v);
+		return proto === Object.prototype || proto === null;
+	}
+	function findTables() {
+		tables = [];
+		var seen = new Set(), budget = 4000;
+		function look(v, depth) {
+			if (!isPlain(v) || seen.has(v) || --budget < 0) return;
+			seen.add(v);
+			var keys = Object.keys(v), hits = 0, tried = Math.min(keys.length, 200);
+			for (var i = 0; i < tried; i++) if (passages.has(keys[i])) hits++;
+			if (hits >= 5 && hits * 2 >= tried) { tables.push(v); return; }
+			if (depth < 3 && keys.length <= 300) for (var j = 0; j < keys.length; j++) {
+				var d = Object.getOwnPropertyDescriptor(v, keys[j]);
+				if (d && 'value' in d) look(d.value, depth + 1); // never run a getter
+			}
+		}
+		Object.keys(window).forEach(function (name) {
+			if (name.slice(0, 4) === '__gb') return;
+			var d = Object.getOwnPropertyDescriptor(window, name);
+			if (d && 'value' in d) look(d.value, 0);
+		});
+		look(setupObj(), 0);
+	}
+	// Plain text of the records kept about a passage, for the link and media searches.
+	function tableStrings(name) {
+		if (!tables) return [];
+		var out = [], seen = new Set();
+		function walk(v, depth) {
+			if (out.length >= 200) return;
+			if (typeof v === 'string') { if (v.length < 300) out.push(v); return; }
+			if (!v || typeof v !== 'object' || depth > 5 || seen.has(v)) return;
+			seen.add(v);
+			if (Array.isArray(v)) v.forEach(function (x) { walk(x, depth + 1); });
+			else if (isPlain(v)) Object.keys(v).forEach(function (k) { walk(v[k], depth + 1); });
+		}
+		tables.forEach(function (t) {
+			if (Object.prototype.hasOwnProperty.call(t, name)) walk(t[name], 0);
+		});
+		return out;
+	}
+
+	var ROUTES_KEY = 'htmlGameBooster.routes.' + (gameData.id || location.pathname);
+	var routes = {}, routesTimer = 0;
+	try {
+		var storedRoutes = JSON.parse(localStorage.getItem(ROUTES_KEY) || 'null');
+		if (isPlain(storedRoutes)) routes = storedRoutes;
+	} catch (e) {}
+	function routesFrom(name) {
+		var list = Object.prototype.hasOwnProperty.call(routes, name) && routes[name];
+		return Array.isArray(list) ? list.filter(function (n) { return passages.has(n); }) : [];
+	}
+	function rememberRoute(from, to) {
+		if (!from || !to || from === to || !passages.has(from) || !passages.has(to)) return;
+		var list = routesFrom(from).filter(function (n) { return n !== to; });
+		list.unshift(to);
+		delete routes[from]; // put back last, so the oldest passages are dropped first
+		routes[from] = list.slice(0, LIMITS.routes.perPassage);
+		var names = Object.keys(routes);
+		for (var i = 0; i < names.length - LIMITS.routes.passages; i++) delete routes[names[i]];
+		clearTimeout(routesTimer);
+		routesTimer = setTimeout(function () {
+			try { localStorage.setItem(ROUTES_KEY, JSON.stringify(routes)); } catch (e) {}
+		}, 1500);
 	}
 
 	/* ---------- loading ---------- */
@@ -319,7 +422,11 @@
 	var activeNearFiles = 0;  // near images and sounds being read; far loads wait for these
 	var queue = [];
 	var holdVideos = new Set();
-	var stats = { swaps: 0, scans: 0, failed: 0, turns: 0 };
+	var stats = { swaps: 0, scans: 0, failed: 0, turns: 0, lighter: 0 };
+
+	// Games may replace window.Image, or its src, with versions that behave differently.
+	function newImage() { return document.createElement('img'); }
+	function srcOf(img) { return toAbs(img.getAttribute('src')); }
 
 	function touch(map, url) {
 		var v = map.get(url);
@@ -359,7 +466,7 @@
 	function plan(entries) {
 		var present = inDocumentUrls(), seen = new Set();
 		var counts = { near: { video: 0, image: 0, audio: 0 }, far: { video: 0, image: 0, audio: 0 } };
-		var next = [];
+		var next = [], pictures = [];
 		holdVideos = new Set();
 		for (var i = 0; i < entries.length; i++) {
 			var url = resolvePath(entries[i].path);
@@ -371,6 +478,7 @@
 			if (counts[level][kind] >= LIMITS[level][kind]) continue;
 			counts[level][kind]++;
 			if (!far && kind === 'video' && holdVideos.size < LIMITS.videoPool) holdVideos.add(url);
+			if (!far && kind === 'image') pictures.push(url);
 			if (present.has(url)) continue;
 			var pool = kind === 'image' ? images : kind === 'video' ? videos : audios;
 			if (pool.has(url)) { touch(pool, url); continue; }
@@ -379,8 +487,11 @@
 			if (inflight.has(url) && (far || !inflight.get(url))) continue; // a far load still upgrades once it ends
 			next.push({ url: url, kind: kind, far: far });
 		}
+		trim(videos, LIMITS.videoPool, holdVideos, releaseMedia); // let go of clips the player has moved away from
 		queue = next;
+		upcoming = pictures.filter(function (u) { return !present.has(u); });
 		pump();
+		drawAheadLater();
 	}
 
 	function pump() {
@@ -399,7 +510,7 @@
 	// Lower detail for distant rings: read the file so it is in RAM, keep nothing decoded.
 	function loadFar(item) {
 		var url = item.url, kind = item.kind;
-		var el = kind === 'image' ? new Image() : document.createElement(kind);
+		var el = kind === 'image' ? newImage() : document.createElement(kind);
 		inflight.set(url, true);
 		activeFar++;
 		if (kind !== 'image') { el.preload = 'metadata'; el.muted = true; }
@@ -413,7 +524,8 @@
 			updatePanel();
 			pump();
 		});
-		el.src = url;
+		var copy = kind === 'image' && lightCopy(url);
+		el.src = copy ? copy.url : url;
 		if (kind !== 'image') el.load();
 	}
 
@@ -465,12 +577,13 @@
 		}
 
 		if (kind === 'image') {
-			var img = new Image();
+			var img = newImage();
 			img.decoding = 'async';
 			images.set(url, img);
-			img.src = url;
-			var p = img.decode ? img.decode() : new Promise(function (res, rej) { img.onload = res; img.onerror = rej; });
-			p.then(function () { done(true); }, function () { done(false); });
+			// Only read it here. Unpacking is done by drawAhead, at the size it will be shown.
+			finishLater(img, ['load'], function (ok) { done(ok); drawAheadLater(); });
+			var light = lightCopy(url);
+			img.src = light ? light.url : url;
 		} else {
 			var el = document.createElement(kind);
 			el.preload = 'auto';
@@ -480,6 +593,98 @@
 			finishLater(el, ['canplaythrough'], done);
 			el.src = url;
 			el.load();
+		}
+	}
+
+	/* ---------- big pictures without freezes ---------- */
+
+	// The browser unpacks a picture when it first draws it, at the size it is drawn, and the
+	// game stands still meanwhile: hundreds of ms for a big background. So the next passages'
+	// big pictures are drawn early in a 2 px corner nobody sees, which keeps them unpacked.
+	// They live in a shadow root, so the game's own searches of the page never find them.
+	var upcoming = [], stage = null, drawn = new Map(), shownSize = new Map(), drawTimer = 0;
+	function drawAheadLater() {
+		if (!drawTimer) drawTimer = setTimeout(function () { drawTimer = 0; idleLater(drawAhead); }, 60);
+	}
+	function drawAhead() {
+		if (!stage) {
+			if (!document.body || !document.body.attachShadow) return;
+			var host = document.createElement('div');
+			host.id = 'gb-stage';
+			host.setAttribute('aria-hidden', 'true');
+			host.style.cssText = 'position:fixed!important;left:0;top:0;width:2px;height:2px;overflow:hidden;opacity:.01;pointer-events:none;z-index:2147483000;contain:strict';
+			document.body.appendChild(host);
+			stage = host.attachShadow({ mode: 'closed' });
+		}
+		var wanted = new Set(), bytes = 0, add = null, limit = LIMITS.drawAhead;
+		if (settings.enabled && settings.smooth) {
+			for (var i = 0; i < upcoming.length && wanted.size < limit.count; i++) {
+				var url = upcoming[i], img = images.get(url);
+				if (!img || inflight.has(url) || !img.naturalWidth) continue;
+				var pixels = img.naturalWidth * img.naturalHeight;
+				if (pixels < limit.minPixels || bytes + pixels * 4 > limit.bytes) continue;
+				bytes += pixels * 4;
+				wanted.add(url);
+				if (!add && !drawn.has(url)) add = url;
+			}
+		}
+		drawn.forEach(function (el, url) { if (!wanted.has(url)) { el.remove(); drawn.delete(url); } });
+		if (!add) return;
+		// One at a time, so unpacking them never piles up.
+		var source = images.get(add), el = newImage(), size = shownSize.get(add);
+		if (!size) {
+			var scale = Math.max(innerWidth / source.naturalWidth, innerHeight / source.naturalHeight);
+			size = [source.naturalWidth * scale, source.naturalHeight * scale];
+		}
+		el.decoding = 'async';
+		el.style.cssText = 'position:absolute;left:0;top:0;max-width:none;width:' + size[0] + 'px;height:' + size[1] + 'px';
+		el.src = srcOf(source);
+		drawn.set(add, el);
+		stage.appendChild(el);
+		drawAheadLater();
+	}
+	// Remember how large each big picture is shown, so next time it's drawn ahead at that size.
+	function noteSizes() {
+		var all = document.images;
+		for (var i = 0; i < all.length; i++) {
+			if (all[i].naturalWidth * all[i].naturalHeight < LIMITS.drawAhead.minPixels) continue;
+			if (all[i].offsetWidth > 1 && all[i].offsetHeight > 1) shownSize.set(srcOf(all[i]), [all[i].offsetWidth, all[i].offsetHeight]);
+		}
+	}
+	// Runs before the picture is first drawn. The src stays as the game wrote it, and the
+	// sizes value makes the copy report the original's dimensions, so layouts don't change.
+	function lighten(img) {
+		if (!settings.smooth) return;
+		var src = srcOf(img);
+		if (img.__gbLight) {
+			if (img.__gbLight === src) return;
+			dropCopy(img); // the game changed the picture
+		}
+		if (!src || img.hasAttribute('srcset') || (img.parentNode && img.parentNode.tagName === 'PICTURE')) return;
+		if (!img.hasAttribute('decoding')) img.decoding = 'async';
+		var copy = lightCopy(src);
+		if (!copy) return;
+		img.__gbLight = src;
+		img.sizes = copy.full + 'px';
+		img.srcset = copy.url + ' ' + copy.width + 'w';
+		stats.lighter++;
+		img.addEventListener('error', function () { // copy missing: back to the original
+			if (img.__gbLight !== src) return;
+			delete LIGHT[(gamePath(src) || '').toLowerCase()];
+			dropCopy(img);
+		}, { once: true });
+	}
+	function dropCopy(img) {
+		img.__gbLight = null;
+		img.removeAttribute('srcset');
+		img.removeAttribute('sizes');
+	}
+	function lightenIn(node) {
+		if (node.nodeType !== 1) return;
+		if (node.tagName === 'IMG') lighten(node);
+		else if (node.getElementsByTagName) {
+			var list = node.getElementsByTagName('img');
+			for (var i = 0; i < list.length; i++) lighten(list[i]);
 		}
 	}
 
@@ -624,8 +829,10 @@
 			if (v.isConnected && !v.__gbTo.isConnected) v.replaceWith(v.__gbTo);
 			return;
 		}
-		if (!settings.enabled || !settings.swap || v.__boosted || v.querySelector('source')) return;
-		var url = toAbs(v.getAttribute('src'));
+		if (!settings.enabled || !settings.swap || v.__boosted) return;
+		var sources = v.querySelectorAll('source');
+		if (sources.length > 1 || (sources.length && v.hasAttribute('src'))) return;
+		var url = toAbs(sources.length ? sources[0].getAttribute('src') : v.getAttribute('src'));
 		var el = url && videos.get(url);
 		if (!el || el === v || el.isConnected || el.error) return;
 		for (var i = 0; i < v.attributes.length; i++) {
@@ -679,6 +886,7 @@
 		var list = linkCache.get(name);
 		if (!list) {
 			var found = linkTargets(expandedText(name), new Set());
+			tableStrings(name).forEach(function (text) { if (passages.has(text)) found.add(text); });
 			found.delete(name);
 			list = Array.from(found);
 			linkCache.set(name, list);
@@ -717,12 +925,17 @@
 		indexStory();
 		if (!passages.size) return;
 		var cur = currentPassage();
-		if (cur !== center) { center = cur; facing = null; }
+		if (!tables) { findTables(); if (tables.length) linkCache.clear(); }
+		if (cur !== center) { rememberRoute(center, cur); center = cur; facing = null; }
 		var id = ++walkId, entries = [], seen = new Set();
 		var first = domTargets(new Set());
 		if (cur && passages.has(cur)) {
 			seen.add(cur);
 			addAssets(entries, cur, 0); // media revealed in place by links on this passage
+			// Where the player went from here before comes first: it's the likeliest way on.
+			var known = routesFrom(cur);
+			known.forEach(function (name) { first.delete(name); });
+			first = new Set(known.concat(Array.from(first)));
 			neighbours(cur).forEach(function (name) { first.add(name); });
 			first.delete(cur);
 		}
@@ -816,7 +1029,7 @@
 			forceScan = false;
 			if (!forced && key === lastKey) return;
 			lastKey = key;
-			(window.requestIdleCallback || setTimeout)(scan, { timeout: 300 });
+			(window.requestIdleCallback || setTimeout)(function () { noteSizes(); scan(); }, { timeout: 300 });
 		}, 120);
 	}
 
@@ -836,6 +1049,7 @@
 			'\nFiles warmed: ' + warmed.size +
 			'\nPassages in range: ' + (ringSizes.join(' + ') || '0') + (facing ? '  (facing a link)' : '') +
 			'\nInstant swaps: ' + stats.swaps +
+			'\nPictures drawn ahead: ' + drawn.size + '   Lighter: ' + stats.lighter +
 			'\nQueued: ' + queue.length + '   Loading: ' + inflight.size +
 			(stats.failed ? '\nMissing/failed: ' + stats.failed : '');
 	}
@@ -860,6 +1074,7 @@
 			'<b>\u26A1 Game Booster</b><pre data-stat></pre>' +
 			'<label><input type="checkbox" data-opt="enabled"> Preload ahead</label>' +
 			'<label><input type="checkbox" data-opt="swap"> Instant video start</label>' +
+			'<label><input type="checkbox" data-opt="smooth"> Smooth big pictures</label>' +
 			'<label><input type="checkbox" data-opt="button"> Show \u26A1 button</label>' +
 			'<label>Load radius <select data-radius><option value="1">1 click</option><option value="2">2 clicks</option><option value="3">3 clicks</option></select></label>' +
 			'<label>RAM limit <select data-ram><option value="2">2 GB</option><option value="4">4 GB</option><option value="8">8 GB</option></select></label>' +
@@ -914,12 +1129,16 @@
 		buildUi();
 		waitForBoot();
 		new MutationObserver(function (records) {
+			var changed = false;
 			for (var i = 0; i < records.length; i++) {
 				var added = records[i].addedNodes;
-				for (var j = 0; j < added.length; j++) swapIn(added[j]);
+				if (records[i].type === 'attributes') { if (records[i].target.tagName === 'IMG') lighten(records[i].target); continue; }
+				for (var j = 0; j < added.length; j++) { lightenIn(added[j]); swapIn(added[j]); }
+				changed = true;
 			}
-			requestScan(false);
-		}).observe(document.body, { childList: true, subtree: true });
+			if (changed) requestScan(false);
+		}).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
+		lightenIn(document.body);
 		if (window.jQuery) jQuery(document).on(':passagedisplay', function () { requestScan(true); });
 		document.addEventListener('pointerover', onPoint, true);
 		document.addEventListener('focusin', onPoint, true);
@@ -938,7 +1157,8 @@
 	}
 
 	window.__gameBooster = { settings: settings, stats: stats, limits: LIMITS, scan: scan, passages: passages, images: images,
-		rings: function () { return { sizes: ringSizes.slice(), facing: !!facing, queued: queue.length, far: queue.filter(function (q) { return q.far; }).length }; }, videos: videos, warmed: warmed, assetsFor: assetsFor };
+		rings: function () { return { sizes: ringSizes.slice(), facing: !!facing, queued: queue.length, far: queue.filter(function (q) { return q.far; }).length }; }, videos: videos, warmed: warmed, assetsFor: assetsFor,
+		neighbours: neighbours, routes: function () { return routes; }, tables: function () { return tables ? tables.length : 0; }, drawn: drawn };
 	if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
 	else start();
 })();

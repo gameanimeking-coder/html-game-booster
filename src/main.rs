@@ -14,6 +14,7 @@ mod boost;
 mod engine;
 mod link;
 mod refs;
+mod shrink;
 mod win;
 
 use std::io::Write;
@@ -73,9 +74,13 @@ fn boost_main(paths: Vec<PathBuf>) {
     let script = boost::script_block();
     let mut count = 0;
     for game in boost::expand(&paths) {
+        println!("Boosting {} ... (big games can take a minute the first time)", game.file_name().unwrap_or_default().to_string_lossy());
         match boost::boost(&game, &script, &exe) {
             Ok(done) => {
                 println!("Boosted: {}", done.out.display());
+                if done.lighter > 0 {
+                    println!("  made lighter copies of {} oversized pictures", done.lighter);
+                }
                 if !done.twine {
                     let name = game.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     println!("  note: {name} is not a Twine game - only instant video start will help.");

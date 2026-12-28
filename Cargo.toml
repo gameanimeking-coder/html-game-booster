@@ -1,6 +1,6 @@
 [package]
 name = "html-game-booster"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
 description = "Makes HTML games (Twine: SugarCube and Harlowe) load much faster."
 license = "MIT"
@@ -13,8 +13,10 @@ path = "src/main.rs"
 
 [dependencies]
 crc32fast = "1.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 regex = { version = "1.10", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
 socket2 = "0.6"
+webp = { version = "0.3", default-features = false }
 
 [dependencies.windows-sys]
 version = "0.61"

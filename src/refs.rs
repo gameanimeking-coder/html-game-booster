@@ -8,7 +8,8 @@ pub const MEDIA_EXT: &[&str] = &[
 /// Files the game page itself loads.
 pub const SUPPORT_EXT: &[&str] = &["js", "css", "woff2", "woff", "ttf", "otf", "json"];
 pub const VIDEO_EXT: &[&str] = &["webm", "mp4", "m4v", "ogv", "mov"];
-const REF_DELIMITERS: &[u8] = b" \t\r\n\"'`()<>[]{}|,;=\\";
+// A file name can't contain "*", and some games mark clips up as ***clip.mp4***.
+const REF_DELIMITERS: &[u8] = b" \t\r\n\"'`()<>[]{}|,;=\\*";
 
 /// The extension of a file name, lower case, without the dot.
 pub fn extension(path: &str) -> String {
@@ -173,6 +174,7 @@ mod tests {
         // Not followed by a word character or a dot.
         assert_eq!(refs("file.png.bak x.pngs y.mp4"), vec!["y.mp4"]);
         assert_eq!(refs("end.ogg"), vec!["end.ogg"]);
+        assert_eq!(refs("***AA1.mp4***"), vec!["AA1.mp4"]);
         assert_eq!(refs("a\\b\\c.webm"), vec!["c.webm"]);
     }
 

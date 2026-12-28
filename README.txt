@@ -21,6 +21,8 @@ How to use
   2. Two files appear next to the game:
        "<game> - Turbo.bat"     double-click this to play
        "<game> - Boosted.html"  the boosted copy it opens
+     If the game has oversized pictures, a "<game> - Boosted images" folder appears too.
+     It holds the lighter copies described under "Big pictures". Keep it next to the game.
   The original file is never changed. Saves carried over in testing, but this isn't
   guaranteed, so use it at your own risk and back them up first.
   After a game update, just boost the new version again.
@@ -34,6 +36,7 @@ Copy and paste version (nothing to run)
   - You get the load radius, image cache and in-game panel.
   - You don't get the Turbo Engine, so the whole game isn't loaded into RAM and nothing
     is cleared on close. The browser handles memory as usual.
+  - You don't get the lighter copies of oversized pictures.
   - It doesn't know which files the game really has, so "Missing/failed" in the panel
     can be high. That's harmless. Each missing file is only tried once.
   - After changing booster.js, rebuild it with: html-game-booster.exe --make-paste
@@ -46,9 +49,11 @@ Turbo Engine (built into HTML Game Booster.exe)
     maximum, and other values are ignored. The limit is remembered for the next launch.
   - Raising it takes effect right away. Lowering it stops further loading, and what's
     already in RAM stays until you close the game.
+  - It looks for file names in the game's own .js files as well as in the story.
   - Within the limit it reads images, sounds and scripts whole, then the opening 2 MB of
-    each video, then the rest of the videos with whatever is left. To change the size of
-    the opening, edit VIDEO_HEAD in src/engine.rs and build it again.
+    each video (and its last 256 KB, where many keep their index), then the rest of the
+    videos with whatever is left. To change the size of the opening, edit VIDEO_HEAD in
+    src/engine.rs and build it again.
   - Once it reaches the limit it waits, using no disk, until you raise it or close the game.
   - The limit covers what the engine reads and the decoded images the in-game script
     holds. Files the browser reads as you play also use the cache, and those are cleared
@@ -84,6 +89,18 @@ Load radius (in-game script)
     load first. Works with the keyboard too.
   - When memory runs short, whatever you've moved away from is dropped first.
   - Set the radius to 1, 2 or 3 clicks in the panel. It's remembered between sessions.
+
+  - Some games move between passages from script instead of links. For those it also
+    follows the game's own data tables, and remembers where you went from each passage
+    (kept in the browser, for this game only), so places you return to load ahead.
+
+Big pictures
+  A picture is unpacked to full size when it's drawn, and the game freezes until that's
+  done, even with the file in RAM. A 6622x6313 icon shown at 100 pixels takes 167 MB.
+  - When you boost a game, pictures much bigger than the screen get a lighter copy that
+    still covers it (never under 1440 pixels on the short side). The originals stay as they are.
+  - The next passages' big pictures are drawn ahead, unseen, so they appear at once.
+  - Turn it off with "Smooth big pictures" in the panel.
 
 What else the in-game script does
   - Finds what each passage can show, including random picks from setup lists,

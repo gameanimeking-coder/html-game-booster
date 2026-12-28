@@ -237,6 +237,12 @@ pub fn dpi_aware() {
     }
 }
 
+/// The main screen's height in real pixels (call dpi_aware first).
+pub fn screen_height() -> u32 {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CYSCREEN};
+    unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(0) as u32
+}
+
 /// Shows the console of the window this was started from, or a new one.
 /// Returns true when a new console was made, which closes when the program ends.
 pub fn console() -> bool {
