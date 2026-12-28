@@ -75,8 +75,11 @@ Turbo Engine (built into HTML Game Booster.exe)
 
 In game
   Press Alt+B (or click the faint lightning button bottom-left) for the panel:
-  stats, the load radius, the RAM limit, and switches for "Preload ahead" and
-  "Instant video start".
+  stats, the load radius, the RAM limit, and switches for "Preload ahead",
+  "Instant video start" and "Keep clips playing".
+  "Keep clips playing" loops muted clips that would otherwise play once and freeze, and
+  starts muted ones the game never started. Clips with sound or player controls, and
+  clips whose end the game waits for, are left alone.
   "Passages in range" shows how many passages each ring holds, nearest first.
 
 Load radius (in-game script)
