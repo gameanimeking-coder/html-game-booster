@@ -83,7 +83,7 @@ fn boost_main(paths: Vec<PathBuf>) {
                     println!("  lighter copies of {} oversized pictures, using {:.1} MB of disk", copies.made.len(), copies.bytes as f64 / 1048576.0);
                 }
                 if copies.full {
-                    println!("  the folder reached its {} MB limit, so the biggest pictures were done first", shrink::MAX_FOLDER_BYTES / 1048576);
+                    println!("  the folder reached its limit ({:.0} MB on this drive): the other pictures use the originals", copies.limit as f64 / 1048576.0);
                 }
                 if !done.twine {
                     let name = game.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

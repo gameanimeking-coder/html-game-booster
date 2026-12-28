@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::engine::{game_port, list_files, read_game_id, relative};
 use crate::refs::extension;
-use crate::shrink::{make_copies, Copies, FOLDER_SUFFIX, MAX_FOLDER_BYTES};
+use crate::shrink::{limit_for, make_copies, Copies, FOLDER_SUFFIX};
 
 pub const SUFFIX: &str = " - Boosted";
 pub const BEGIN: &str = "<!-- HTML-GAME-BOOSTER:BEGIN -->";
@@ -140,7 +140,8 @@ pub fn boost(path: &Path, script: &str, exe: &Path) -> std::io::Result<Boosted> 
     let root = path.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
     let files = game_files(&root);
     let light_dir = format!("{}{FOLDER_SUFFIX}", name.strip_suffix(SUFFIX).unwrap_or(&name));
-    let copies = make_copies(&root, &root.join(&light_dir), &files, crate::win::screen_height(), MAX_FOLDER_BYTES);
+    let light_folder = root.join(&light_dir);
+    let copies = make_copies(&root, &light_folder, &files, crate::win::screen_height(), limit_for(&root, &light_folder));
     let files_json: Vec<String> = files.iter().map(|f| json_string(f)).collect();
     let light_json: Vec<String> =
         copies.made.iter().map(|l| format!("{}:[{},{},{}]", json_string(&l.rel.to_lowercase()), l.width, l.height, l.light_width)).collect();

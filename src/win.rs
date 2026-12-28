@@ -237,6 +237,15 @@ pub fn dpi_aware() {
     }
 }
 
+/// Bytes free for this user on the drive holding a folder.
+pub fn free_disk(folder: &Path) -> Option<u64> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let mut free = 0u64;
+    let path = wide(folder.as_os_str());
+    let ok = unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut free, null_mut(), null_mut()) };
+    (ok != 0).then_some(free)
+}
+
 /// The main screen's height in real pixels (call dpi_aware first).
 pub fn screen_height() -> u32 {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CYSCREEN};

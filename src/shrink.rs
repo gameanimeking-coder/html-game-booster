@@ -19,7 +19,21 @@ const MIN_PIXELS: u64 = 3_000_000;
 const MAX_PIXELS: u64 = 200_000_000; // give up on anything absurd
 const QUALITY: f32 = 92.0;
 /// The most disk space one game's copies may take. The biggest pictures get theirs first.
-pub const MAX_FOLDER_BYTES: u64 = 100 * 1024 * 1024;
+const MAX_FOLDER_BYTES: u64 = 100 * 1024 * 1024;
+const FREE_SHARE: u64 = 50; // and never more than a 50th of the drive's free space
+
+/// The most the copies may take on a drive with this much free space.
+/// `have` is what earlier copies already use: boosting again may keep that space.
+fn folder_limit(free: u64, have: u64) -> u64 {
+    ((free + have) / FREE_SHARE).min(MAX_FOLDER_BYTES)
+}
+
+/// The limit for a copies folder on the drive it's on.
+pub fn limit_for(root: &Path, folder: &Path) -> u64 {
+    let have = crate::engine::list_files(folder).iter().map(|f| f.1).sum();
+    // If Windows can't say how much is free, keep to a small amount.
+    crate::win::free_disk(root).map_or(MAX_FOLDER_BYTES / 10, |free| folder_limit(free, have))
+}
 
 /// The disk space left for copies, shared by the threads making them.
 struct Room {
@@ -43,6 +57,7 @@ impl Room {
 pub struct Copies {
     pub made: Vec<Light>,
     pub bytes: u64,
+    pub limit: u64,
     pub full: bool,
 }
 
@@ -175,7 +190,10 @@ fn make_copy(from: &Path, to: &Path, screen: u32, room: &Room) -> Option<(u32, u
         return None;
     }
     std::fs::create_dir_all(to.parent()?).ok()?;
-    std::fs::write(to, encoded).ok()?;
+    if std::fs::write(to, encoded).is_err() {
+        let _ = std::fs::remove_file(to); // never leave half a picture behind
+        return None;
+    }
     result
 }
 
@@ -237,7 +255,7 @@ pub fn make_copies(root: &Path, folder: &Path, files: &[String], screen: u32, li
     let mut found = found.into_inner().unwrap();
     found.sort_by(|a, b| a.rel.cmp(&b.rel));
     remove_leftovers(folder, &found);
-    Copies { made: found, bytes: room.used.into_inner(), full: room.full.into_inner() }
+    Copies { made: found, bytes: room.used.into_inner(), limit, full: room.full.into_inner() }
 }
 
 #[cfg(test)]
@@ -268,7 +286,7 @@ mod tests {
         img.save(root.join("a/big.png")).unwrap();
         image::RgbaImage::new(50, 50).save(root.join("a/small.png")).unwrap();
         let files = vec!["a/big.png".to_string(), "a/small.png".to_string(), "a/missing.png".to_string()];
-        let made = make_copies(&root, &out, &files, 1080, MAX_FOLDER_BYTES).made;
+        let made = make_copies(&root, &out, &files, 1080, u64::MAX).made;
         assert_eq!(made.len(), 1);
         assert_eq!(size_of(&out.join("a/big.png")), Some((2160, 1440)));
         assert_eq!((made[0].width, made[0].height, made[0].light_width), (3000, 2000, 2160));
@@ -281,6 +299,15 @@ mod tests {
         let back = image::DynamicImage::from_decoder(d).unwrap().to_rgba8();
         assert!(back.get_pixel(50, 50)[3] < 10 && back.get_pixel(2000, 1400)[3] == 255);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn limit_shrinks_with_free_space() {
+        const MB: u64 = 1024 * 1024;
+        assert_eq!(folder_limit(500_000 * MB, 0), 100 * MB);
+        assert_eq!(folder_limit(5_000 * MB, 0), 100 * MB);
+        assert_eq!(folder_limit(1_000 * MB, 0), 20 * MB);
+        assert_eq!(folder_limit(0, 0), 0);
     }
 
     #[test]

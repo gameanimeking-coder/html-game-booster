@@ -49,7 +49,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 -->
 <script>
-/*! HTML Game Booster v2.1.1 - load-radius media preloader for HTML / Twine games.
+/*! HTML Game Booster v2.1.2 - load-radius media preloader for HTML / Twine games.
  *  Injected by HTML Game Booster.exe. Safe to remove: delete the block between the
  *  HTML-GAME-BOOSTER markers, or just play the original (unboosted) file.
  *
@@ -107,6 +107,12 @@ SOFTWARE.
 		concurrency: { video: 2, image: 4, audio: 1 },
 		timeout: 12000
 	};
+	// Pictures drawn ahead take graphics memory, so a PC with little RAM keeps fewer of them.
+	var deviceGB = navigator.deviceMemory || 0; // unknown in some browsers
+	if (deviceGB && deviceGB <= 4) {
+		LIMITS.drawAhead.count = deviceGB <= 2 ? 2 : 4;
+		LIMITS.drawAhead.bytes = (deviceGB <= 2 ? 48 : 96) * 1048576;
+	}
 
 	var EXT = {
 		video: /\.(webm|mp4|m4v|ogv|mov)$/i,
