@@ -78,8 +78,12 @@ fn boost_main(paths: Vec<PathBuf>) {
         match boost::boost(&game, &script, &exe) {
             Ok(done) => {
                 println!("Boosted: {}", done.out.display());
-                if done.lighter > 0 {
-                    println!("  made lighter copies of {} oversized pictures", done.lighter);
+                let copies = &done.copies;
+                if !copies.made.is_empty() {
+                    println!("  lighter copies of {} oversized pictures, using {:.1} MB of disk", copies.made.len(), copies.bytes as f64 / 1048576.0);
+                }
+                if copies.full {
+                    println!("  the folder reached its {} MB limit, so the biggest pictures were done first", shrink::MAX_FOLDER_BYTES / 1048576);
                 }
                 if !done.twine {
                     let name = game.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

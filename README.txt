@@ -99,6 +99,8 @@ Big pictures
   done, even with the file in RAM. A 6622x6313 icon shown at 100 pixels takes 167 MB.
   - When you boost a game, pictures much bigger than the screen get a lighter copy that
     still covers it (never under 1440 pixels on the short side). The originals stay as they are.
+  - The folder can never take more than 100 MB per game. The biggest pictures are done first.
+    It doesn't grow while you play, and boosting again removes copies the game no longer uses.
   - The next passages' big pictures are drawn ahead, unseen, so they appear at once.
   - Turn it off with "Smooth big pictures" in the panel.
 
